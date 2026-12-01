@@ -5,7 +5,7 @@ from copy import deepcopy
 from unittest.mock import patch
 
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from pydantic_ai import Agent, DeferredToolRequests, ToolDenied, models
 from pydantic_ai.messages import (
     ModelMessagesTypeAdapter, ModelResponse, TextPart, ToolCallPart,
@@ -284,3 +284,76 @@ def test_creation_forwards_expiry_and_reachability_requirements():
         )
         assert transport[0][2]["body"]["expiresInSeconds"] == 3600
         assert transport[0][2]["body"]["requireReachable"] is True
+
+
+@contextmanager
+def stopped_transport():
+    requests = []
+
+    def request(_client, method, path, **kwargs):
+        requests.append((method, path))
+        return {
+            "decisionId": kwargs["body"]["idempotencyKey"], "status": "stopped", "answered": False,
+            "type": kwargs["body"]["type"], "handoffAction": "stop",
+        }
+
+    with patch("pushary.client.PusharyServer._request", request):
+        yield requests
+
+
+def test_a_stopped_approval_is_denied_without_polling_the_decision_that_was_never_opened():
+    with stopped_transport() as transport:
+        batch = ReviewBatch.model_validate_json(create(approval_request()).model_dump_json())
+        results = resolve(approval_request(), batch)
+    assert results is not None
+    denied = results.approvals["refund_call"]
+    assert isinstance(denied, ToolDenied)
+    assert "stopped in Pushary" in denied.message
+    assert transport == [("POST", "/decisions")]
+
+
+@pytest.mark.parametrize("kind,options,approved", [("confirm", None, False), ("select", ["A", "B"], None), ("input", None, None)])
+def test_a_stopped_question_is_answered_as_stopped(kind, options, approved):
+    with stopped_transport() as transport:
+        results = resolve(question_request(kind, options), create(question_request(kind, options)))
+    assert results is not None
+    assert results.calls["question_call"] == {"kind": kind, "status": "stopped", "value": None, "approved": approved}
+    assert transport == [("POST", "/decisions")]
+
+
+def test_a_batch_saved_before_stopped_existed_still_loads():
+    saved = {"run_id": "run_1", "external_id": "customer_1", "reviews": [{"call_id": "c", "fingerprint": "f", "decision_id": "d"}]}
+    assert ReviewBatch.model_validate(saved).reviews[0].stopped is False
+
+
+class _PendingReview_0_2_2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    call_id: str
+    fingerprint: str
+    decision_id: str
+
+
+class _ReviewBatch_0_2_2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    run_id: str
+    external_id: str
+    reviews: list[_PendingReview_0_2_2]
+
+
+@pytest.mark.parametrize("dump,load", [
+    (ReviewBatch.model_dump_json, _ReviewBatch_0_2_2.model_validate_json),
+    (ReviewBatch.model_dump, _ReviewBatch_0_2_2.model_validate),
+])
+def test_an_ordinary_batch_still_loads_in_0_2_2(dump, load):
+    with decision_transport():
+        batch = create(approval_request())
+    assert load(dump(batch)).reviews[0].decision_id == batch.reviews[0].decision_id
+
+
+def test_a_stopped_batch_is_refused_by_0_2_2_rather_than_waited_on():
+    with stopped_transport():
+        batch = create(approval_request())
+    with pytest.raises(ValidationError):
+        _ReviewBatch_0_2_2.model_validate_json(batch.model_dump_json())

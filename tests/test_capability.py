@@ -457,3 +457,45 @@ def test_worker_receives_the_callers_context_without_changing_it() -> None:
         assert request_id.get() == "customer-request"
 
     asyncio.run(scenario())
+
+
+@contextmanager
+def stopped_agent() -> Iterator[list[tuple[str, str]]]:
+    requests: list[tuple[str, str]] = []
+
+    def request(_client: object, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+        requests.append((method, path))
+        if path == "/authorize":
+            return EVALUATIONS["requires_human"]
+        return {
+            "decisionId": "never-stored", "status": "stopped", "answered": False,
+            "type": kwargs["body"]["type"], "handoffAction": "stop",
+        }
+
+    with patch("pushary.client.PusharyServer._request", request):
+        yield requests
+
+
+def test_a_stopped_agent_does_not_run_the_tool_and_is_told_why() -> None:
+    with stopped_agent() as requests:
+        agent, executions = refund_agent(approvals(timeout_seconds=5))
+        result = agent.run_sync("Refund order 1234")
+    assert executions == []
+    assert any("stopped in Pushary" in str(part.content) for part in tool_returns(result.all_messages()))
+    assert requests == [("POST", "/authorize"), ("POST", "/decisions")]
+
+
+def test_a_stopped_question_settles_as_stopped_not_expired() -> None:
+    def ask_then_finish(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        if tool_returns(messages):
+            return ModelResponse(parts=[TextPart("Done")])
+        return ModelResponse(parts=[ToolCallPart("ask_human", {"question": "Ship?", "kind": "confirm"}, "call_1")])
+
+    with stopped_agent() as requests:
+        agent: Agent[None, str] = Agent(
+            FunctionModel(ask_then_finish), tools=[pushary_tool()], capabilities=[approvals(timeout_seconds=5)],
+        )
+        result = agent.run_sync("Ask")
+    [returned] = tool_returns(result.all_messages())
+    assert returned.content == {"kind": "confirm", "status": "stopped", "value": None, "approved": False}
+    assert requests == [("POST", "/decisions")]

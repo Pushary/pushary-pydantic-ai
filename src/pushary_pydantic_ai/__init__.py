@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from functools import partial
+from operator import not_
 from typing import Annotated, Any, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator
@@ -16,13 +17,13 @@ from pydantic_ai import (
 from pydantic_ai.capabilities import AbstractCapability, durable_operation
 from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tools import AgentDepsT, RunContext
-from pushary import DecisionStatus, DecisionType
+from pushary import DecisionType
 from pushary.adapters import (
     DENIED_UNANSWERED, AdapterKernel, ApprovalAsk, ApprovalGate, decision_fingerprint, is_affirmative,
     render_approval_question,
 )
 
-__version__ = "0.2.2"
+__version__ = "0.3.0"
 __all__ = [
     "HumanQuestion", "HumanAnswer", "PendingReview", "ReviewBatch", "PusharyApprovals",
     "pushary_tool", "create_reviews", "resolve_reviews", "connect",
@@ -39,6 +40,13 @@ ARGUMENTS_TOO_LONG = (
     "The arguments are too long for the approver to read in full, so this was denied without asking. "
     "Shorten them to ask again."
 )
+
+
+AGENT_STOPPED = (
+    "This agent was stopped in Pushary, so nobody was asked. Stop what you are doing and end your turn."
+)
+_AskStatus = Literal["pending", "answered", "expired", "cancelled", "stopped"]
+_SettledStatus = Literal["answered", "expired", "cancelled", "stopped"]
 
 
 class HumanQuestion(BaseModel):
@@ -62,7 +70,7 @@ class HumanAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     kind: DecisionType
-    status: Literal["answered", "expired", "cancelled"]
+    status: _SettledStatus
     value: str | None
     approved: bool | None
 
@@ -73,6 +81,7 @@ class PendingReview(BaseModel):
     call_id: _Identity
     fingerprint: _Identity
     decision_id: _Identity
+    stopped: bool = Field(default=False, exclude_if=not_)
 
 
 class ReviewBatch(BaseModel):
@@ -112,12 +121,13 @@ class _CreatedDecision(BaseModel):
     model_config = ConfigDict(strict=True)
 
     decisionId: _Identity
+    status: _AskStatus
 
 
 class _Answer(BaseModel):
     model_config = ConfigDict(strict=True)
 
-    status: DecisionStatus
+    status: _AskStatus
     answered: bool
     value: _Text | None
 
@@ -218,8 +228,19 @@ def create_reviews(
         ))
         pending.append(PendingReview(
             call_id=review.call_id, fingerprint=review.fingerprint, decision_id=created.decisionId,
+            stopped=created.status == "stopped",
         ))
     return ReviewBatch(run_id=run_id, external_id=external_id, reviews=pending)
+
+
+def _refuse_stopped(review: _Review, results: DeferredToolResults) -> None:
+    if review.approval:
+        results.approvals[review.call_id] = ToolDenied(AGENT_STOPPED)
+        return
+    results.calls[review.call_id] = HumanAnswer(
+        kind=review.request.kind, status="stopped", value=None,
+        approved=False if review.request.kind == "confirm" else None,
+    ).model_dump()
 
 
 def resolve_reviews(
@@ -243,6 +264,9 @@ def resolve_reviews(
     waiting = False
     for review in expected:
         saved = pending[review.call_id]
+        if saved.stopped:
+            _refuse_stopped(review, results)
+            continue
         decision = _Decision.model_validate(client.decisions.get(saved.decision_id))
         if (
             decision.decisionId != saved.decision_id
@@ -274,7 +298,6 @@ def resolve_reviews(
 
 _Result = TypeVar("_Result")
 ExternalIdResolver = Callable[[RunContext[AgentDepsT]], "str | None | Awaitable[str | None]"]
-_SettledStatus = Literal["answered", "expired", "cancelled"]
 _MAX_CONCURRENT_WAITS = 100
 _waits = ThreadPoolExecutor(max_workers=_MAX_CONCURRENT_WAITS, thread_name_prefix="pushary-approval")
 
@@ -283,7 +306,7 @@ async def _wait_in_thread(function: Callable[[], _Result]) -> _Result:
     return await asyncio.get_running_loop().run_in_executor(_waits, copy_context().run, function)
 
 
-def _settled_status(status: DecisionStatus) -> _SettledStatus:
+def _settled_status(status: _AskStatus) -> _SettledStatus:
     if status == "pending":
         return "expired"
     return status
