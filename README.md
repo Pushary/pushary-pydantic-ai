@@ -22,7 +22,7 @@ Pushary hosts the phone delivery, the decision record and the [audit log](https:
 
 ```sh
 uv pip install pushary-pydantic-ai
-export PUSHARY_API_KEY=pk_xxx.sk_xxx
+export PUSHARY_API_KEY=pk_xxx.xxx
 ```
 
 ```python
