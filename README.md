@@ -57,7 +57,7 @@ PusharyApprovals(external_id=lambda ctx: ctx.deps.user_id)
 
 The resolver can also be async.
 
-`timeout_seconds` is how long the run waits for an answer, 55 by default. The prompt expires with the wait, so a late tap cannot approve a call that was already denied. Pushary keeps a prompt open for at least one minute. The other options are `agent_name`, `require_reachable`, `policy`, `api_key` and `base_url`.
+`timeout_seconds` is how long the run waits for an answer, 55 by default. The prompt expires with the wait, so a late tap cannot approve a call that was already denied. Pushary keeps a prompt open for at least one minute. The other options are `agent_name`, `require_reachable`, `policy`, `fallback`, `api_key` and `base_url`. `fallback` also asks a backup person if the end user has not answered, for example `{"team": {"targetKind": "role", "targetRole": "admin"}, "afterSeconds": 300}`.
 
 It works with `run`, `run_sync`, `iter` and `run_stream_events`. `run_stream` stops at the first deferred call before any capability sees it, so the tool never runs there; stream with `run_stream_events` instead. Under Pydantic AI's [durable execution](https://pydantic.dev/docs/ai/capabilities/durable_execution/overview/) the phone wait runs as a durable operation, outside workflow code. On Temporal, keep the activity timeout (60 seconds by default) longer than `timeout_seconds`.
 

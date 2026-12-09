@@ -63,6 +63,13 @@ def resolve(requests, batch):
     return resolve_reviews(requests, batch, api_key=API_KEY)
 
 
+def test_reviews_send_the_configured_backup_person():
+    fallback = {"team": {"targetKind": "role", "targetRole": "admin"}, "afterSeconds": 300}
+    with decision_transport() as (_records, requests):
+        create_reviews(approval_request(), run_id="run_1", external_id="customer_1", fallback=fallback, api_key=API_KEY)
+    assert requests[0][2]["body"]["fallback"] == fallback
+
+
 @pytest.mark.parametrize("value,executed", [("yes", True), ("no", False)])
 def test_native_approval_pauses_restores_and_resumes(value, executed):
     executions = []

@@ -23,7 +23,7 @@ from pushary.adapters import (
     render_approval_question,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 __all__ = [
     "HumanQuestion", "HumanAnswer", "PendingReview", "ReviewBatch", "PusharyApprovals",
     "pushary_tool", "create_reviews", "resolve_reviews", "connect",
@@ -205,6 +205,7 @@ def create_reviews(
     agent_name: str | None = None,
     expires_in_seconds: int | None = None,
     require_reachable: bool | None = None,
+    fallback: dict[str, Any] | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
 ) -> ReviewBatch:
@@ -223,6 +224,7 @@ def create_reviews(
             agent_name=agent_name,
             expires_in_seconds=expires_in_seconds,
             require_reachable=require_reachable,
+            fallback=fallback,
             api_key=api_key,
             base_url=base_url,
         ))
@@ -352,6 +354,7 @@ class PusharyApprovals(AbstractCapability[AgentDepsT]):
     timeout_seconds: int = 55
     require_reachable: bool | None = None
     policy: bool = True
+    fallback: dict[str, Any] | None = None
     api_key: str | None = None
     base_url: str | None = None
     _gate: ApprovalGate = field(init=False, repr=False)
@@ -367,6 +370,7 @@ class PusharyApprovals(AbstractCapability[AgentDepsT]):
             timeout_seconds=self.timeout_seconds,
             require_reachable=self.require_reachable,
             policy=self.policy,
+            fallback=self.fallback,
         )
 
     @classmethod
