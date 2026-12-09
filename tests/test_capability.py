@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
+from importlib.metadata import version
 from typing import Any
 from unittest.mock import patch
 
@@ -26,6 +27,7 @@ from pushary_pydantic_ai import ARGUMENTS_TOO_LONG, PusharyApprovals, _wait_in_t
 from tests.model_messages import retries, tool_returns
 
 models.ALLOW_MODEL_REQUESTS = False
+RUN_STREAM_HANDLES_DEFERRED_CALLS = tuple(int(part) for part in version("pydantic-ai-slim").split(".")[:2]) >= (2, 80)
 API_KEY = "pk_test.sk_test"
 
 EVALUATIONS: dict[str, dict[str, Any]] = {
@@ -394,6 +396,7 @@ def test_run_stream_events_asks_on_the_phone() -> None:
     assert len(decisions(requests)) == 1
 
 
+@pytest.mark.skipif(RUN_STREAM_HANDLES_DEFERRED_CALLS, reason="pydantic-ai 2.80 hands run_stream deferred calls to capabilities")
 def test_run_stream_ends_before_approvals_so_the_tool_never_runs() -> None:
     async def scenario() -> list[int]:
         agent, executions = refund_agent(approvals())
@@ -406,6 +409,20 @@ def test_run_stream_ends_before_approvals_so_the_tool_never_runs() -> None:
         assert anyio.run(scenario) == []
     assert decisions(requests) == []
 
+
+async def run_stream_refund() -> list[int]:
+    agent, executions = refund_agent(approvals())
+    async with agent.run_stream("Refund order 1234") as stream:
+        await stream.get_output()
+    return executions
+
+
+@pytest.mark.skipif(not RUN_STREAM_HANDLES_DEFERRED_CALLS, reason="before pydantic-ai 2.80 run_stream ends at the first deferred call")
+@pytest.mark.parametrize(("answer", "executions"), [("yes", [0]), ("no", [])])
+def test_run_stream_asks_on_the_phone_and_runs_the_tool_only_on_yes(answer: str, executions: list[int]) -> None:
+    with phone([answer]) as requests:
+        assert anyio.run(run_stream_refund) == executions
+    assert len(decisions(requests)) == 1
 
 def test_cancelled_waits_keep_their_workers_and_cancelled_queued_calls_never_start() -> None:
     release = threading.Event()
